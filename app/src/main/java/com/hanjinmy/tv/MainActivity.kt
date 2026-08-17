@@ -68,7 +68,7 @@ class MainActivity : AppCompatActivity() {
             displayZoomControls = false
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             cacheMode = WebSettings.LOAD_NO_CACHE    // ⭐ 每次都拉最新，不缓存
-            userAgentString = "$userAgentString HanjinTVApp/1.1"
+            userAgentString = "$userAgentString HanjinTVApp/1.2"
         }
 
         webView.webViewClient = object : WebViewClient() {

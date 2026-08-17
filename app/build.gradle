@@ -5,14 +5,14 @@ plugins {
 
 android {
     namespace 'com.hanjinmy.tv'
-    compileSdk 34
+    compileSdk 33   // v1.2: 跟 targetSdk 一致
 
     defaultConfig {
         applicationId "com.hanjinmy.tv"
-        minSdk 23
-        targetSdk 34
-        versionCode 2
-        versionName "1.1.0"
+        minSdk 21             // v1.2: 21 = Android 5.0 支持更多老手机
+        targetSdk 33   // v1.2: 33 = Android 13, 华为鸿蒙3+ 不再警告"适配旧版"
+        versionCode 3
+        versionName "1.2.0"
     }
 
     buildTypes {
