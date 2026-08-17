@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +18,9 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -39,9 +43,10 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // 全屏 + 屏幕常亮
+        // v1.4 · 沉浸式全屏（兼容华为荣耀 / 小米 / OPPO / vivo / 三星 / 一加 等所有 Android 5+）
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyImmersiveMode()
 
         webView = WebView(this)
         setContentView(webView)
@@ -61,6 +66,54 @@ class MainActivity : AppCompatActivity() {
 
         // v1.3 · 启动 3 秒后异步检查更新（不阻塞加载）
         webView.postDelayed({ checkAppUpdate() }, 3000)
+    }
+
+    /**
+     * v1.4: 沉浸式全屏 - 状态栏 + 导航栏透明覆盖 + 内容延伸到刘海区
+     * 兼容 Android 5.0+ 所有机型（华为荣耀 4/50/60/70/80、小米、OPPO、vivo、三星、一加、鸿蒙）
+     */
+    private fun applyImmersiveMode() {
+        try {
+            // 内容延伸到系统栏之下
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            // 状态栏 + 导航栏 完全透明
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+            // Android 8.1+ 导航栏分割线也去掉
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                window.navigationBarDividerColor = Color.TRANSPARENT
+            }
+            // 内容延伸到刘海区 (Android 9+)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            // Android 11+ (R+) 用新 API 隐藏系统栏；老版本用 systemUiVisibility
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        } catch (e: Exception) {
+            Log.w(TAG, "applyImmersiveMode failed: ${e.message}")
+            // 兜底：老式 systemUiVisibility
+            try {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                )
+            } catch (_: Exception) {}
+        }
+    }
+
+    /** 焦点回来（比如从其他 app 返回）时重新进入沉浸式 */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersiveMode()
     }
 
     /**
@@ -163,7 +216,7 @@ class MainActivity : AppCompatActivity() {
             displayZoomControls = false
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             cacheMode = WebSettings.LOAD_NO_CACHE    // ⭐ 每次都拉最新，不缓存
-            userAgentString = "$userAgentString HanjinTVApp/1.3.0"
+            userAgentString = "$userAgentString HanjinTVApp/1.4.0"
         }
 
         webView.webViewClient = object : WebViewClient() {
