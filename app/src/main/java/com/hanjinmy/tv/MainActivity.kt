@@ -2,11 +2,13 @@ package com.hanjinmy.tv
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
@@ -15,6 +17,10 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
 
@@ -24,8 +30,10 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val HOME_URL = "https://hanjinmy.top/tv"
+        private const val VERSION_CHECK_URL = "https://hanjinmy.top/tv/app-version.json"
         private const val REQ_PERM_MEDIA = 1001
         private const val REQ_FILE_CHOOSER = 1002
+        private const val TAG = "HanjinTV"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -50,6 +58,93 @@ class MainActivity : AppCompatActivity() {
         requestMediaPermissions()
 
         webView.loadUrl(HOME_URL)
+
+        // v1.3 · 启动 3 秒后异步检查更新（不阻塞加载）
+        webView.postDelayed({ checkAppUpdate() }, 3000)
+    }
+
+    /**
+     * v1.3: 从服务器 /tv/app-version.json 拉最新版本信息，
+     * 跟本地 versionName 对比，如果服务器更新就弹提示对话框让用户去下载。
+     */
+    private fun checkAppUpdate() {
+        thread(name = "app-update-check") {
+            try {
+                val conn = URL(VERSION_CHECK_URL).openConnection() as HttpURLConnection
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+                conn.requestMethod = "GET"
+                conn.setRequestProperty("User-Agent", "HanjinTVApp-UpdateCheck")
+                if (conn.responseCode != 200) {
+                    Log.w(TAG, "update check http ${conn.responseCode}")
+                    return@thread
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val root = JSONObject(body)
+                if (root.optInt("code", 0) != 200) return@thread
+                val data = root.optJSONObject("data") ?: return@thread
+                val remoteName = data.optString("version_name", "")
+                val remoteTag = data.optString("tag", "")
+                val sizeMb = data.optDouble("size_mb", 0.0)
+                val downloadUrl = data.optString("download_url", "")
+                val notesUrl = data.optString("release_notes", "")
+                if (downloadUrl.isEmpty() || remoteName.isEmpty()) return@thread
+
+                val pkgInfo = packageManager.getPackageInfo(packageName, 0)
+                val localName = pkgInfo.versionName ?: ""
+
+                Log.i(TAG, "版本对比 local=$localName remote=$remoteName tag=$remoteTag")
+
+                val hasUpdate = isRemoteNewer(localName, remoteName)
+                if (!hasUpdate) {
+                    Log.i(TAG, "已是最新版")
+                    return@thread
+                }
+                runOnUiThread {
+                    showUpdateDialog(remoteName, sizeMb, downloadUrl, notesUrl)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "update check error: ${e.message}")
+            }
+        }
+    }
+
+    /** 简单语义化版本对比: "1.2.1" vs "1.3.0" → true */
+    private fun isRemoteNewer(local: String, remote: String): Boolean {
+        if (local.isBlank() || remote.isBlank()) return false
+        val l = local.split(".").mapNotNull { it.toIntOrNull() }
+        val r = remote.split(".").mapNotNull { it.toIntOrNull() }
+        val n = maxOf(l.size, r.size)
+        for (i in 0 until n) {
+            val lv = l.getOrNull(i) ?: 0
+            val rv = r.getOrNull(i) ?: 0
+            if (rv > lv) return true
+            if (rv < lv) return false
+        }
+        return false
+    }
+
+    private fun showUpdateDialog(newVer: String, sizeMb: Double, downloadUrl: String, notesUrl: String) {
+        try {
+            AlertDialog.Builder(this)
+                .setTitle("🎉 有新版本 v$newVer")
+                .setMessage("发现更新（${String.format("%.1f", sizeMb)} MB）\n\n建议下载安装以获得最新功能和修复。")
+                .setPositiveButton("立即下载") { _, _ ->
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
+                    } catch (e: Exception) {
+                        Toast.makeText(this, "打开下载失败: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+                .setNeutralButton("查看更新说明") { _, _ ->
+                    try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(notesUrl))) } catch (_: Exception) {}
+                }
+                .setNegativeButton("以后再说", null)
+                .setCancelable(true)
+                .show()
+        } catch (e: Exception) {
+            Log.w(TAG, "showUpdateDialog error: ${e.message}")
+        }
     }
 
     private fun setupWebView() {
@@ -68,7 +163,7 @@ class MainActivity : AppCompatActivity() {
             displayZoomControls = false
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             cacheMode = WebSettings.LOAD_NO_CACHE    // ⭐ 每次都拉最新，不缓存
-            userAgentString = "$userAgentString HanjinTVApp/1.2.1"
+            userAgentString = "$userAgentString HanjinTVApp/1.3.0"
         }
 
         webView.webViewClient = object : WebViewClient() {
