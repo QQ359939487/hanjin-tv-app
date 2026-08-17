@@ -1,0 +1,90 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:      # 允许手动点按钮触发
+
+permissions:
+  contents: write   # 需要写权限才能创建 release
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Build APK (Debug - 可直接安装)
+        run: |
+          if [ ! -f "./gradlew" ]; then
+            gradle wrapper --gradle-version 8.5
+          fi
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK with version
+        id: rename
+        run: |
+          VERSION=$(grep 'versionName' app/build.gradle | head -1 | awk '{print $2}' | tr -d '"')
+          BUILD_TS=$(date +%Y%m%d-%H%M)
+          NEW_NAME="HanjinTV-v${VERSION}-${BUILD_TS}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$NEW_NAME"
+          echo "apk_name=$NEW_NAME" >> $GITHUB_OUTPUT
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "build_ts=$BUILD_TS" >> $GITHUB_OUTPUT
+
+      - name: Upload APK as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HanjinTV-APK-v${{ steps.rename.outputs.version }}
+          path: ${{ steps.rename.outputs.apk_name }}
+          retention-days: 90
+
+      - name: Create GitHub Release (自动生成下载链接)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.rename.outputs.version }}-${{ steps.rename.outputs.build_ts }}
+          name: 瀚锦TV Android v${{ steps.rename.outputs.version }} (${{ steps.rename.outputs.build_ts }})
+          body: |
+            ## 📱 瀚锦TV Android App v${{ steps.rename.outputs.version }}
+
+            **一键安装 · WebView 封装 · 摄像头麦克风自动授权**
+
+            ### 📥 下载
+            点下方 Assets 里的 `.apk` 文件下载并安装。
+
+            ### ✨ 本版特性
+            - ✅ 美业淡玫浅色主题
+            - ✅ 自动识别 App 环境隐藏"手机客户端"标签
+            - ✅ WebRTC 摄像头/麦克风原生权限
+            - ✅ 屏幕常亮（主播不锁屏）
+            - ✅ 强制不缓存（每次打开都是最新代码）
+            - ✅ 横竖屏自适应
+
+            ### 🔧 安装说明
+            1. 下载 APK 到手机
+            2. 打开文件管理器点击 APK
+            3. 弹窗提示"允许安装未知来源应用"→ 允许
+            4. 首次启动会请求摄像头/麦克风权限 → 允许
+
+            ### 🌐 后端
+            App 加载: https://hanjinmy.top/tv
+
+            构建时间: ${{ steps.rename.outputs.build_ts }}
+          files: ${{ steps.rename.outputs.apk_name }}
+          draft: false
+          prerelease: false

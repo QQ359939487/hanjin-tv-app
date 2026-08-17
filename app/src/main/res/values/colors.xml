@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- v1.1 · 美业淡玫 主题色 -->
+    <color name="brand_primary">#e37b95</color>
+    <color name="brand_accent">#e0b74d</color>
+    <color name="brand_bg">#faf3ef</color>
+    <color name="brand_bg_dark">#4a2b38</color>
+    <color name="ic_launcher_background">#e37b95</color>
+</resources>

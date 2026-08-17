@@ -1,0 +1,200 @@
+package com.hanjinmy.tv
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import android.view.Window
+import android.view.WindowManager
+import android.webkit.*
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var webView: WebView
+    private var pendingPermRequest: PermissionRequest? = null
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+    companion object {
+        private const val HOME_URL = "https://hanjinmy.top/tv"
+        private const val REQ_PERM_MEDIA = 1001
+        private const val REQ_FILE_CHOOSER = 1002
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // 全屏 + 屏幕常亮
+        requestWindowFeature(Window.FEATURE_NO_TITLE)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        webView = WebView(this)
+        setContentView(webView)
+
+        // v1.1 · 让 WebView 底色跟美业淡玫主题一致
+        webView.setBackgroundColor(0xFFfaf3ef.toInt())
+
+        // 允许 Chrome DevTools 远程调试（发布时可关）
+        WebView.setWebContentsDebuggingEnabled(true)
+
+        setupWebView()
+
+        // 首次进入请求摄像头 + 麦克风权限
+        requestMediaPermissions()
+
+        webView.loadUrl(HOME_URL)
+    }
+
+    private fun setupWebView() {
+        with(webView.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            mediaPlaybackRequiresUserGesture = false     // ⭐ 允许自动播放视频/音频
+            allowFileAccess = true
+            allowContentAccess = true
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(false)
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            builtInZoomControls = false
+            displayZoomControls = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            cacheMode = WebSettings.LOAD_NO_CACHE    // ⭐ 每次都拉最新，不缓存
+            userAgentString = "$userAgentString HanjinTVApp/1.1"
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val url = request.url.toString()
+                // 站内链接留在 WebView 里
+                if (url.contains("hanjinmy.top")) return false
+                // 站外链接（如支付、微信）用系统浏览器打开
+                return try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    true
+                } catch (e: Exception) { false }
+            }
+
+            override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: android.net.http.SslError) {
+                // 生产环境应验证证书；这里直接放行避免证书兼容问题
+                handler.proceed()
+            }
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+
+            // ⭐ 关键 1：WebRTC 请求摄像头/麦克风权限时
+            override fun onPermissionRequest(request: PermissionRequest) {
+                runOnUiThread {
+                    val needed = mutableListOf<String>()
+                    for (res in request.resources) {
+                        when (res) {
+                            PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
+                                    needed.add(Manifest.permission.CAMERA)
+                            PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+                                    needed.add(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }
+                    if (needed.isEmpty()) {
+                        request.grant(request.resources)
+                    } else {
+                        pendingPermRequest = request
+                        ActivityCompat.requestPermissions(this@MainActivity, needed.toTypedArray(), REQ_PERM_MEDIA)
+                    }
+                }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                pendingPermRequest = null
+            }
+
+            // ⭐ 关键 2：文件选择（封面上传）
+            override fun onShowFileChooser(
+                webView: WebView,
+                filePathCallback: ValueCallback<Array<Uri>>,
+                fileChooserParams: FileChooserParams
+            ): Boolean {
+                this@MainActivity.filePathCallback?.onReceiveValue(null)
+                this@MainActivity.filePathCallback = filePathCallback
+                try {
+                    val intent = fileChooserParams.createIntent()
+                    startActivityForResult(intent, REQ_FILE_CHOOSER)
+                    return true
+                } catch (e: Exception) {
+                    this@MainActivity.filePathCallback = null
+                    Toast.makeText(this@MainActivity, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
+                    return false
+                }
+            }
+
+            // 允许 JS console 日志（调试用）
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                android.util.Log.d("HanjinTV-JS",
+                    "${consoleMessage.messageLevel()} ${consoleMessage.message()} " +
+                            "(${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})")
+                return true
+            }
+        }
+    }
+
+    private fun requestMediaPermissions() {
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
+            needed.add(Manifest.permission.CAMERA)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        if (needed.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, needed.toTypedArray(), REQ_PERM_MEDIA)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_PERM_MEDIA) {
+            val allGranted = grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+            pendingPermRequest?.let {
+                if (allGranted) it.grant(it.resources) else it.deny()
+                pendingPermRequest = null
+            }
+            if (!allGranted) {
+                Toast.makeText(this, "未授予摄像头/麦克风权限，直播功能无法使用", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_FILE_CHOOSER) {
+            val result = if (resultCode == Activity.RESULT_OK && data != null)
+                WebChromeClient.FileChooserParams.parseResult(resultCode, data) else null
+            filePathCallback?.onReceiveValue(result)
+            filePathCallback = null
+        }
+    }
+
+    // ⭐ 关键 3：物理返回键智能处理
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
+    }
+
+    override fun onDestroy() {
+        try { webView.destroy() } catch (_: Exception) {}
+        super.onDestroy()
+    }
+}
