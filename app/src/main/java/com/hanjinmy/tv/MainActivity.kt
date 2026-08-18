@@ -3,12 +3,20 @@ package com.hanjinmy.tv
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.Log
 import android.view.View
 import android.view.Window
@@ -22,6 +30,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
@@ -58,6 +69,9 @@ class MainActivity : AppCompatActivity() {
         WebView.setWebContentsDebuggingEnabled(true)
 
         setupWebView()
+
+        // v1.6 M60 · 注册 JS 桥接 (复制/保存图片/唤起微信)
+        webView.addJavascriptInterface(HanjinBridge(this), "HanjinBridge")
 
         // 首次进入请求摄像头 + 麦克风权限
         requestMediaPermissions()
@@ -216,7 +230,7 @@ class MainActivity : AppCompatActivity() {
             displayZoomControls = false
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             cacheMode = WebSettings.LOAD_NO_CACHE    // ⭐ 每次都拉最新，不缓存
-            userAgentString = "$userAgentString HanjinTVApp/1.4.0"
+            userAgentString = "$userAgentString HanjinTVApp/1.6.0"
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -344,5 +358,195 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         try { webView.destroy() } catch (_: Exception) {}
         super.onDestroy()
+    }
+}
+
+/**
+ * v1.6 M60 · JavaScript 桥接类
+ * 前端 window.HanjinBridge.xxx() 调用 → 走到这里的 @JavascriptInterface 方法
+ * 用途:
+ *  - copyToClipboard(text): 复制文本到剪贴板
+ *  - saveImageToGallery(url, filename): 下载 URL 图片保存到系统相册
+ *  - shareToWeChat(url, title, text, imageUrl): 唤起系统分享面板
+ *  - openApp(packageName): 尝试用包名启动第三方 APP (如微信)
+ */
+class HanjinBridge(private val activity: MainActivity) {
+
+    private val TAG = "HanjinBridge"
+
+    /** JS: HanjinBridge.copyToClipboard('要复制的文本') */
+    @JavascriptInterface
+    fun copyToClipboard(text: String) {
+        activity.runOnUiThread {
+            try {
+                val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("瀚锦直播", text))
+                Toast.makeText(activity, "✅ 已复制到剪贴板", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Log.w(TAG, "copyToClipboard err: ${e.message}")
+                Toast.makeText(activity, "复制失败: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    /** JS: HanjinBridge.saveImageToGallery('https://xxx.png', 'poster.png') */
+    @JavascriptInterface
+    fun saveImageToGallery(imageUrl: String, filename: String) {
+        // 下载 + 保存到相册, 后台线程做网络请求
+        thread(name = "save-image") {
+            try {
+                val conn = URL(imageUrl).openConnection() as HttpURLConnection
+                conn.connectTimeout = 15000
+                conn.readTimeout = 30000
+                conn.requestMethod = "GET"
+                if (conn.responseCode !in 200..299) {
+                    activity.runOnUiThread {
+                        Toast.makeText(activity, "下载失败: HTTP ${conn.responseCode}", Toast.LENGTH_LONG).show()
+                    }
+                    return@thread
+                }
+                val bitmap: Bitmap? = conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                if (bitmap == null) {
+                    activity.runOnUiThread {
+                        Toast.makeText(activity, "图片解码失败", Toast.LENGTH_LONG).show()
+                    }
+                    return@thread
+                }
+
+                val safeName = if (filename.endsWith(".png") || filename.endsWith(".jpg") || filename.endsWith(".jpeg"))
+                    filename else "$filename.png"
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    // Android 10+ 用 MediaStore, 无需权限
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/HanjinTV")
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val resolver = activity.contentResolver
+                    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    if (uri == null) {
+                        activity.runOnUiThread { Toast.makeText(activity, "无法创建相册文件", Toast.LENGTH_LONG).show() }
+                        return@thread
+                    }
+                    val out: OutputStream? = resolver.openOutputStream(uri)
+                    if (out == null) {
+                        activity.runOnUiThread { Toast.makeText(activity, "无法打开输出流", Toast.LENGTH_LONG).show() }
+                        return@thread
+                    }
+                    out.use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    activity.runOnUiThread {
+                        Toast.makeText(activity, "✅ 已保存到相册 (Pictures/HanjinTV)", Toast.LENGTH_LONG).show()
+                    }
+                } else {
+                    // Android 9 及以下 用传统文件 API
+                    val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "HanjinTV")
+                    if (!dir.exists()) dir.mkdirs()
+                    val file = File(dir, safeName)
+                    FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    // 通知媒体扫描
+                    activity.sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(file)))
+                    activity.runOnUiThread {
+                        Toast.makeText(activity, "✅ 已保存到 ${file.absolutePath}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "saveImage err: ${e.message}")
+                activity.runOnUiThread {
+                    Toast.makeText(activity, "保存失败: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    /** JS: HanjinBridge.shareToWeChat(url, title, text, imageUrl?)
+     *  优先带图片分享, 图片下载失败则退到纯文本链接分享.
+     *  用系统分享面板, 用户手动选择微信/朋友圈/QQ 等.
+     */
+    @JavascriptInterface
+    fun shareToWeChat(url: String, title: String, text: String, imageUrl: String) {
+        thread(name = "share") {
+            var imageUri: Uri? = null
+            // 尝试下载图片到临时文件 → FileProvider 分享
+            if (imageUrl.isNotEmpty()) {
+                try {
+                    val conn = URL(imageUrl).openConnection() as HttpURLConnection
+                    conn.connectTimeout = 10000
+                    conn.readTimeout = 20000
+                    if (conn.responseCode in 200..299) {
+                        val bitmap = conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                        if (bitmap != null) {
+                            // 保存到 cache 目录再通过 MediaStore 拿 Uri
+                            val cacheDir = File(activity.cacheDir, "share")
+                            if (!cacheDir.exists()) cacheDir.mkdirs()
+                            val file = File(cacheDir, "share_${System.currentTimeMillis()}.png")
+                            FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                            // 用系统相册 Uri (需要先保存到相册)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                val values = ContentValues().apply {
+                                    put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+                                    put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+                                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/HanjinTV")
+                                }
+                                imageUri = activity.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                                if (imageUri != null) {
+                                    activity.contentResolver.openOutputStream(imageUri!!)?.use {
+                                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "share image download err: ${e.message}")
+                }
+            }
+            activity.runOnUiThread {
+                try {
+                    val intent = if (imageUri != null) {
+                        Intent(Intent.ACTION_SEND).apply {
+                            type = "image/png"
+                            putExtra(Intent.EXTRA_STREAM, imageUri)
+                            putExtra(Intent.EXTRA_SUBJECT, title)
+                            putExtra(Intent.EXTRA_TEXT, "$text\n$url")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                    } else {
+                        Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, title)
+                            putExtra(Intent.EXTRA_TEXT, "$text\n$url")
+                        }
+                    }
+                    val chooser = Intent.createChooser(intent, "分享到")
+                    activity.startActivity(chooser)
+                } catch (e: Exception) {
+                    Log.w(TAG, "share start err: ${e.message}")
+                    Toast.makeText(activity, "分享失败: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    /** JS: HanjinBridge.openApp('com.tencent.mm') 尝试直接打开微信 */
+    @JavascriptInterface
+    fun openApp(packageName: String) {
+        activity.runOnUiThread {
+            try {
+                val intent = activity.packageManager.getLaunchIntentForPackage(packageName)
+                if (intent != null) {
+                    activity.startActivity(intent)
+                } else {
+                    Toast.makeText(activity, "未安装该应用", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "openApp err: ${e.message}")
+                Toast.makeText(activity, "打开失败: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 }
